@@ -1,6 +1,19 @@
 import { expect, test } from "bun:test";
 
-import { buildUsage, money, withDeviceWindow } from "../../src/application/usage.ts";
+import { UsageUseCase, buildUsage, money, withDeviceWindow } from "../../src/application/usage.ts";
+import { CapyError } from "../../src/domain/errors.ts";
+import type { CapyPublicPort } from "../../src/ports/capy-public.ts";
+
+function publicPort(overrides: Partial<CapyPublicPort> = {}): CapyPublicPort {
+  return {
+    async listModels() { return { items: [] }; },
+    async *streamThread() {},
+    async uploadFiles() { return []; },
+    async usage() { return {}; },
+    async balance() { return {}; },
+    ...overrides,
+  };
+}
 
 test("buildUsage：无余额 → used=100；不显示本期消费", () => {
   const usage = buildUsage(
@@ -40,4 +53,62 @@ test("withDeviceWindow：已连接/未连接", () => {
 test("money", () => {
   expect(money(12.25)).toBe("$12.25");
   expect(money(120)).toBe("$120");
+});
+
+test("UsageUseCase：Token 接口失败不丢余额", async () => {
+  const useCase = new UsageUseCase({
+    publicApi: publicPort({
+      async usage() {
+        throw new CapyError("upstream_unavailable", "usage down");
+      },
+      async balance() {
+        return { remainingDollars: 5, currency: "USD" };
+      },
+    }),
+  });
+  const snapshot = await useCase.load("capy_key");
+  expect(snapshot.error).toBeUndefined();
+  expect(snapshot.balance).toBe("$5.00");
+  expect(snapshot.windows.some((window) => window.name === "余额")).toBe(true);
+  expect(snapshot.windows.some((window) => window.name === "Token")).toBe(false);
+});
+
+test("UsageUseCase：余额接口失败仍返回 error", async () => {
+  const useCase = new UsageUseCase({
+    publicApi: publicPort({
+      async balance() {
+        throw new CapyError("upstream_unavailable", "balance down");
+      },
+    }),
+  });
+  const snapshot = await useCase.load("capy_key");
+  expect(snapshot.windows).toEqual([]);
+  expect(snapshot.error).toContain("balance down");
+});
+
+test("UsageUseCase：两个接口都失败仍返回 error", async () => {
+  const useCase = new UsageUseCase({
+    publicApi: publicPort({
+      async usage() {
+        throw new CapyError("upstream_unavailable", "usage down");
+      },
+      async balance() {
+        throw new CapyError("upstream_unavailable", "balance down");
+      },
+    }),
+  });
+  const snapshot = await useCase.load("capy_key");
+  expect(snapshot.windows).toEqual([]);
+  expect(snapshot.error).toContain("balance down");
+});
+
+test("UsageUseCase：登录失效继续抛 sign_in_required", async () => {
+  const useCase = new UsageUseCase({
+    publicApi: publicPort({
+      async balance() {
+        throw new CapyError("sign_in_required", "expired");
+      },
+    }),
+  });
+  await expect(useCase.load("capy_key")).rejects.toThrow("expired");
 });

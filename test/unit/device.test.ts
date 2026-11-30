@@ -47,3 +47,21 @@ test("失败后允许重试", async () => {
   expect(device.id).toBe("device_1");
   expect(calls).toBe(2);
 });
+
+test("lastKnown：ensure 前为空，成功后返回，失败不覆盖", async () => {
+  let fail = false;
+  const runtime: DeviceRuntimePort = {
+    async ensure() {
+      if (fail) throw new Error("boom");
+      return { id: "device_1", name: "magpie-headless", connected: true };
+    },
+    close() {},
+  };
+  const useCase = new DeviceUseCase(runtime);
+  expect(useCase.lastKnown(session)).toBeNull();
+  await useCase.ensure(session);
+  expect(useCase.lastKnown(session)).toMatchObject({ id: "device_1", name: "magpie-headless" });
+  fail = true;
+  await expect(useCase.ensure(session)).rejects.toThrow("boom");
+  expect(useCase.lastKnown(session)).toMatchObject({ id: "device_1" });
+});

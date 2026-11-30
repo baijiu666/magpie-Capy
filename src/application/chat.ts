@@ -94,15 +94,12 @@ export class ChatUseCase {
     }
     run.onThread?.(thread);
 
-    // 状态检查失败就让请求失败，不静默跳过（否则 credits/desktop 阻塞会被掩盖）。
-    // 状态检查是 best-effort：失败时继续走 SSE，真正无输出时 jamFailure 会给出明确错误。
-    const detail = await this.options.app.getJam(jwt, session.orgId, thread.id, run.signal)
-      .catch(() => null);
-    const blocked = askError(detail);
-    if (blocked) throw blocked;
-
     const normalizer = new PublicSseNormalizer();
     try {
+      // 状态检查失败要上报：credits/desktop 阻塞不能被静默跳过。
+      const detail = await this.options.app.getJam(jwt, session.orgId, thread.id, run.signal);
+      const blocked = askError(detail);
+      if (blocked) throw blocked;
       for await (const frame of this.options.publicApi.streamThread(session.accessToken, thread.id, run.signal)) {
         for (const event of normalizer.push(frame)) yield event;
       }

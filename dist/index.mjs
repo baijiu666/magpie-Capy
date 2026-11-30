@@ -1,6 +1,4 @@
 // @bun
-var __require = import.meta.require;
-
 // src/adapters/capy/static-catalog.ts
 var STATIC_CATALOG = [
   {
@@ -2597,11 +2595,11 @@ class CapyPublicClient {
     }
     if (!response.ok) {
       const text = await response.text().catch(() => "");
-      let body2 = null;
+      let body = null;
       try {
-        body2 = JSON.parse(text);
+        body = JSON.parse(text);
       } catch {}
-      throw mapUpstream(response.status, body2, text.slice(0, 300));
+      throw mapUpstream(response.status, body, text.slice(0, 300));
     }
     if (!response.body)
       throw new CapyError("upstream_unavailable", "Capy \u6D41\u6CA1\u6709\u54CD\u5E94\u4F53");
@@ -3538,6 +3536,7 @@ async function collectAttachments(messages, options) {
 class DeviceUseCase {
   runtime;
   inflight = new Map;
+  known = new Map;
   constructor(runtime) {
     this.runtime = runtime;
   }
@@ -3549,13 +3548,19 @@ class DeviceUseCase {
     const task = this.runtime.ensure(session, signal);
     this.inflight.set(key, task);
     try {
-      return await task;
+      const info = await task;
+      this.known.set(key, info);
+      return info;
     } finally {
       this.inflight.delete(key);
     }
   }
+  lastKnown(session) {
+    return this.known.get(accountKey(session)) ?? null;
+  }
   close() {
     this.inflight.clear();
+    this.known.clear();
     this.runtime.close();
   }
 }
@@ -3568,10 +3573,10 @@ class CatalogUseCase {
   constructor(options) {
     this.options = options;
   }
-  async load(apiKey, signal, accountKey2) {
+  async load(apiKey, signal, accountKey) {
     if (signal?.aborted)
       throw new DOMException("Aborted", "AbortError");
-    const cacheKey = `catalog:${accountKey2 ?? apiKey.slice(-16)}`;
+    const cacheKey = `catalog:${accountKey ?? apiKey.slice(-16)}`;
     const hit = this.options.cache?.get(cacheKey);
     if (hit)
       return hit;
@@ -3741,12 +3746,12 @@ class ChatUseCase {
       throw new CapyError("upstream_unavailable", "Capy \u6CA1\u6709\u628A\u7EBF\u7A0B\u653E\u5230\u65E0\u5934\u8BBE\u5907\uFF08\u8FD4\u56DE\u4E86\u4E91\u7AEF\u673A\u5668\uFF09");
     }
     run.onThread?.(thread);
-    const detail = await this.options.app.getJam(jwt, session.orgId, thread.id, run.signal).catch(() => null);
-    const blocked = askError(detail);
-    if (blocked)
-      throw blocked;
     const normalizer = new PublicSseNormalizer;
     try {
+      const detail = await this.options.app.getJam(jwt, session.orgId, thread.id, run.signal);
+      const blocked = askError(detail);
+      if (blocked)
+        throw blocked;
       for await (const frame of this.options.publicApi.streamThread(session.accessToken, thread.id, run.signal)) {
         for (const event of normalizer.push(frame))
           yield event;
@@ -3973,8 +3978,8 @@ function normalizeCalls(value) {
   for (const item of raw) {
     if (!item || typeof item !== "object")
       continue;
-    const record2 = item;
-    const fn = record2.function ?? record2;
+    const record = item;
+    const fn = record.function ?? record;
     const name = typeof fn.name === "string" ? fn.name.trim() : "";
     if (!name)
       continue;
@@ -4040,19 +4045,25 @@ class UsageUseCase {
   constructor(options) {
     this.options = options;
   }
-  async load(apiKey, signal, accountKey2) {
+  async load(apiKey, signal, accountKey) {
     if (signal?.aborted)
       throw new DOMException("Aborted", "AbortError");
-    const key = `usage:${accountKey2 ?? apiKey.slice(-16)}`;
+    const key = `usage:${accountKey ?? apiKey.slice(-16)}`;
     const hit = this.options.cache?.get(key);
     if (hit)
       return hit;
     try {
-      const [usage, balance] = await Promise.all([
+      const [usageResult, balanceResult] = await Promise.allSettled([
         this.options.publicApi.usage(apiKey, signal),
         this.options.publicApi.balance(apiKey, signal)
       ]);
-      const snapshot = buildUsage(usage, balance);
+      if (balanceResult.status === "rejected")
+        throw balanceResult.reason;
+      const usageFailure = usageResult.status === "rejected" ? usageResult.reason : null;
+      if (usageFailure && (isAbort(usageFailure) || isAuthError(usageFailure) || signal?.aborted)) {
+        throw usageFailure;
+      }
+      const snapshot = buildUsage(usageResult.status === "fulfilled" ? usageResult.value : {}, balanceResult.value);
       this.options.cache?.set(key, snapshot, this.options.cacheTtlMs ?? DEFAULT_TTL_MS2);
       return snapshot;
     } catch (error) {
@@ -4483,19 +4494,19 @@ async function CapyPlugin(_ctx = {}, options = {}) {
   async function complete(credential) {
     return authRecordOf(await login.complete(credential));
   }
-  function oauthMethod(options2) {
+  function oauthMethod(options) {
     return {
       type: "oauth",
-      label: options2.label,
+      label: options.label,
       async authorize() {
         const controller = new AbortController;
-        const probe = options2.start(controller.signal).then((session) => authRecordOf(session));
+        const probe = options.start(controller.signal).then((session) => authRecordOf(session));
         probe.catch(() => {});
         return {
-          url: options2.url,
+          url: options.url,
           opened: true,
           method: "auto",
-          instructions: options2.instructions,
+          instructions: options.instructions,
           close: () => controller.abort(),
           async callback(_value, callbackOptions = {}) {
             const onAbort = () => controller.abort();
@@ -4594,7 +4605,7 @@ async function CapyPlugin(_ctx = {}, options = {}) {
             try {
               if (method === "GET" && /\/models$/u.test(route)) {
                 const models = await modelsFor(session);
-                return encodeModelList(Object.values(models).map((model2) => ({ id: model2.id, name: model2.name })), providerId);
+                return encodeModelList(Object.values(models).map((model) => ({ id: model.id, name: model.name })), providerId);
               }
               if (!/\/chat\/completions$/u.test(route)) {
                 return encodeErrorResponse(new CapyError("not_implemented", `\u8BE5\u7AEF\u70B9\u6CA1\u6709\u5B9E\u73B0\uFF1A${method} ${url}`));
@@ -4673,14 +4684,8 @@ async function CapyPlugin(_ctx = {}, options = {}) {
         }
         try {
           const snapshot = await usage.load(session.accessToken, undefined, accountKey(session));
-          let deviceWindow = { connected: false, name: "" };
-          try {
-            const info = await device.ensure(session);
-            deviceWindow = { connected: true, name: info.name };
-          } catch {
-            deviceWindow = { connected: false, name: "" };
-          }
-          return withDeviceWindow(snapshot, deviceWindow);
+          const known = device.lastKnown(session);
+          return known ? withDeviceWindow(snapshot, { connected: known.connected, name: known.name }) : snapshot;
         } catch (error) {
           if (error instanceof CapyError && error.kind === "sign_in_required") {
             return { error: "Capy \u767B\u5F55\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u767B\u5F55", windows: [], signIn: "expired" };
