@@ -24,11 +24,16 @@ export class UsageUseCase {
     const hit = this.options.cache?.get<UsageSnapshot>(key);
     if (hit) return hit;
     try {
-      const [usage, balance] = await Promise.all([
+      const [usageResult, balanceResult] = await Promise.allSettled([
         this.options.publicApi.usage(apiKey, signal),
         this.options.publicApi.balance(apiKey, signal),
       ]);
-      const snapshot = buildUsage(usage, balance);
+      if (balanceResult.status === "rejected") throw balanceResult.reason;
+      const usageFailure = usageResult.status === "rejected" ? usageResult.reason : null;
+      if (usageFailure && (isAbort(usageFailure) || isAuthError(usageFailure) || signal?.aborted)) {
+        throw usageFailure;
+      }
+      const snapshot = buildUsage(usageResult.status === "fulfilled" ? usageResult.value : {}, balanceResult.value);
       this.options.cache?.set(key, snapshot, this.options.cacheTtlMs ?? DEFAULT_TTL_MS);
       return snapshot;
     } catch (error) {

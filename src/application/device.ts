@@ -10,6 +10,7 @@ import type { DeviceRuntimePort } from "../ports/device-runtime.ts";
 export class DeviceUseCase {
   private readonly runtime: DeviceRuntimePort;
   private readonly inflight = new Map<string, Promise<DeviceInfo>>();
+  private readonly known = new Map<string, DeviceInfo>();
 
   constructor(runtime: DeviceRuntimePort) {
     this.runtime = runtime;
@@ -22,14 +23,21 @@ export class DeviceUseCase {
     const task = this.runtime.ensure(session, signal);
     this.inflight.set(key, task);
     try {
-      return await task;
+      const info = await task;
+      this.known.set(key, info);
+      return info;
     } finally {
       this.inflight.delete(key);
     }
   }
 
+  lastKnown(session: AccountSession): DeviceInfo | null {
+    return this.known.get(accountKey(session)) ?? null;
+  }
+
   close(): void {
     this.inflight.clear();
+    this.known.clear();
     this.runtime.close();
   }
 }

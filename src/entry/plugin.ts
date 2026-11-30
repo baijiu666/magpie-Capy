@@ -329,14 +329,8 @@ export default async function CapyPlugin(
         }
         try {
           const snapshot = await usage.load(session.accessToken, undefined, accountKey(session));
-          let deviceWindow: { connected: boolean; name: string } = { connected: false, name: "" };
-          try {
-            const info = await device.ensure(session);
-            deviceWindow = { connected: true, name: info.name };
-          } catch {
-            deviceWindow = { connected: false, name: "" };
-          }
-          return withDeviceWindow(snapshot, deviceWindow);
+          const known = device.lastKnown(session);
+          return known ? withDeviceWindow(snapshot, { connected: known.connected, name: known.name }) : snapshot;
         } catch (error) {
           if (error instanceof CapyError && error.kind === "sign_in_required") {
             return { error: "Capy 登录已失效，请重新登录", windows: [], signIn: "expired" };

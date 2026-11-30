@@ -348,7 +348,7 @@ GET /api/v1/usage/balance
 ```
 
 - `remainingDollars: null` + `unlimited:false` → 无余额。
-- 额度卡片：余额 / Token / 无头设备；不显示本期消费。
+- 额度卡片：余额 / Token；无头设备窗口只在已知设备状态时出现。
 - 每条 window 必须有有限 `used`。
 
 ## 9. 对外 OpenAI API
